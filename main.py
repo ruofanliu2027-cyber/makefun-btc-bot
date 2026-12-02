@@ -12,6 +12,9 @@ Strategy, kept deliberately simple and slow so fees cannot eat it:
   If no signal has fired by scored bar 1300, buy a 5% probe position
   and sell it on the next bar, so the entry always has a filled trade
   while risking almost nothing.
+- After any exit the bot sits out for 30 bars. The trailing return can
+  hover around the exit threshold for a while, and re-entering at once
+  would pay the round-trip cost again for the same move.
 
 The bot is a pure function of the bars it is sent: no clock, no
 environment, no randomness, so both graded runs agree byte for byte.
@@ -37,6 +40,9 @@ PROBE_FRACTION = 0.05
 _closes = []
 _orders_sent = 0
 _probe_stage = 0  # 0 = not probed, 1 = probe bought (sell next bar), 2 = probe done
+_cooldown_left = 0  # bars to sit out after an exit before re-entering
+
+COOLDOWN_BARS = 30
 
 
 def _trailing_return():
@@ -63,6 +69,8 @@ def _buy(state, fraction):
 
 
 def _sell_all(state, qty):
+    global _cooldown_left
+    _cooldown_left = COOLDOWN_BARS
     return [{
         "side": "sell",
         "symbol": SYMBOL,
@@ -72,13 +80,15 @@ def _sell_all(state, qty):
 
 
 def on_batch(state, batch):
-    global _probe_stage
+    global _probe_stage, _cooldown_left
     close = state.close(SYMBOL)
     if close is None:
         return []
     _closes.append(close)
     if state.warming_up:
         return []
+    if _cooldown_left > 0:
+        _cooldown_left -= 1
 
     held = state.positions.get(SYMBOL)
     held_qty = held.qty if held is not None else 0
@@ -93,9 +103,9 @@ def on_batch(state, batch):
             return _sell_all(state, held_qty)
         return []
 
-    # Flat: look for an entry.
+    # Flat: look for an entry, unless the post-exit cooldown is running.
     r = _trailing_return()
-    if r is not None and r > ENTER_RETURN:
+    if r is not None and r > ENTER_RETURN and _cooldown_left == 0:
         return _buy(state, POSITION_FRACTION)
     if _orders_sent == 0 and _probe_stage == 0 and scored_bar >= PROBE_BAR:
         _probe_stage = 1
